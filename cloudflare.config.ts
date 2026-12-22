@@ -12,6 +12,7 @@ export default defineConfig({
     },
     env: {
       ASSETS: bindings.assets(),
+      OPENROUTER_API_KEY: bindings.secret(),
     },
   }),
 });
