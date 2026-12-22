@@ -27,7 +27,9 @@ Optional variables: `STORY_MODEL` (any OpenRouter model id) and `IMAGE_MODEL` (a
 
 ## Host on Cloudflare
 
-The project is set up for Cloudflare Workers with vinext.
+The project is set up for Cloudflare Workers with vinext. Every push to `main` deploys through GitHub Actions (`.github/workflows/deploy.yml`) once the repo has two secrets: `CLOUDFLARE_API_TOKEN` (an "Edit Cloudflare Workers" token) and `CLOUDFLARE_ACCOUNT_ID`.
+
+To deploy from your own computer instead:
 
 ```bash
 npx cf auth login
