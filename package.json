@@ -9,6 +9,7 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@openrouter/ai-sdk-provider": "^3.1.0",
     "ai": "^7.1.15",
     "next": "16.5.3",
     "react": "19.3.1",

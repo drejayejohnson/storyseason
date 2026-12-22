@@ -1,10 +1,10 @@
 import { generateImage } from "ai";
-import { hasAiKey, imageModel } from "@/lib/ai";
+import { hasImageModel, imageModel } from "@/lib/ai";
 
 export const maxDuration = 120;
 
 export async function POST(req: Request) {
-  if (!hasAiKey() || !imageModel()) return Response.json({ error: "no_image_model" }, { status: 501 });
+  if (!hasImageModel()) return Response.json({ error: "no_image_model" }, { status: 501 });
   const { prompt } = (await req.json()) as { prompt: string };
   if (!prompt?.trim()) return Response.json({ error: "no_prompt" }, { status: 400 });
   try {

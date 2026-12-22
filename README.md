@@ -18,7 +18,7 @@ npm run dev
 
 ## Turn on the AI editor
 
-Copy `.env.example` to `.env.local` and set `AI_GATEWAY_API_KEY`. Without a key the app runs in draft mode: it picks hooks with simple rules instead of an AI model. Set `IMAGE_MODEL` as well to enable the "Generate image" button.
+Copy `.env.example` to `.env.local` and set `OPENROUTER_API_KEY` (from openrouter.ai/keys). Without a key the app runs in draft mode: it picks hooks with simple rules instead of an AI model. Set `IMAGE_MODEL` to an OpenRouter image model id as well to enable the "Generate image" button.
 
 ## Known limits
 
