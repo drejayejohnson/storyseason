@@ -18,7 +18,23 @@ npm run dev
 
 ## Turn on the AI editor
 
-Copy `.env.example` to `.env.local` and set `OPENROUTER_API_KEY` (from openrouter.ai/keys). Without a key the app runs in draft mode: it picks hooks with simple rules instead of an AI model. Set `IMAGE_MODEL` to an OpenRouter image model id as well to enable the "Generate image" button.
+The app reads one secret, `OPENROUTER_API_KEY` (create it at openrouter.ai/keys). Without it the app runs in draft mode and picks hooks with simple rules.
+
+- **On your computer:** create a file named `.env` in the project folder containing `OPENROUTER_API_KEY=your-key`. It is ignored by git.
+- **On Cloudflare:** open the `storyseason` Worker in the Cloudflare dashboard, go to Settings, then Variables and Secrets, and add a secret named `OPENROUTER_API_KEY`.
+
+Optional variables: `STORY_MODEL` (any OpenRouter model id) and `IMAGE_MODEL` (an OpenRouter image model id, which enables the "Generate image" button).
+
+## Host on Cloudflare
+
+The project is set up for Cloudflare Workers with vinext.
+
+```bash
+npx cf auth login
+npm run deploy:vinext
+```
+
+`npm run build:vinext` and `npm run start:vinext` build and preview the Worker locally.
 
 ## Known limits
 
