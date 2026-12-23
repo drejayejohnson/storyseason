@@ -12,12 +12,22 @@ export interface Offer {
 }
 
 /** One sentence (or spoken phrase) of an interview answer. Timed when it came from the mic. */
+/** One spoken word with its start and end time (seconds) in a recording. */
+export interface Word {
+  t: string;
+  s: number;
+  e: number;
+}
+
 export interface Segment {
   id: string;
   role: Role;
   text: string;
+  /** Which recording of this answer the segment comes from (0 = first, 1+ = follow-ups). */
+  take?: number;
   start?: number;
   end?: number;
+  words?: Word[];
 }
 
 export interface Answer {
@@ -26,15 +36,29 @@ export interface Answer {
   transcript: string;
   segments: Segment[];
   hasAudio: boolean;
+  /** Number of recordings saved for this answer. */
+  takes?: number;
   duration?: number;
+  followUps?: string[];
   /** Only used for the client story: the coach confirms permission or anonymization. */
   permission?: boolean;
 }
 
 export interface Beat {
+  id: string;
   kind: "voice" | "bridge" | "cta";
   text: string;
   segmentId?: string;
+  /** Set when the coach has recorded this on-screen line in their own voice. */
+  lineAudio?: { from: number; dur: number };
+}
+
+export type CaptionStyle = "bold" | "karaoke" | "boxed" | "minimal";
+export type MusicKind = "none" | "calm" | "hopeful" | "tense" | "upload";
+export interface Look {
+  caption: CaptionStyle;
+  music: MusicKind;
+  musicVolume: number;
 }
 
 export interface Scene {
@@ -49,6 +73,8 @@ export interface Episode {
   beats: Beat[];
   postCaption: string;
   scenes: Scene[];
+  /** Hooks already tried for this episode, so "try a different hook" doesn't repeat them. */
+  hooksTried?: string[];
 }
 
 export interface Story {
@@ -59,6 +85,10 @@ export interface Story {
 }
 
 export interface Project {
+  id: string;
+  name: string;
+  updatedAt: number;
+  look: Look;
   offer: Offer;
   answers: Record<Role, Answer>;
   stories: Story[];
@@ -79,4 +109,17 @@ export interface PlanDraft {
     postCaption: string;
     scenePrompts: string[];
   }[];
+}
+
+export interface Features { cloud: boolean; ai: boolean; images: boolean; transcribe: boolean; aiConfigured: boolean }
+export interface BankEntry {
+  projectId: string;
+  projectName: string;
+  updatedAt: number;
+  role: Role;
+  title: string;
+  summary: string;
+  quote: string;
+  words: number;
+  hasVoice: boolean;
 }

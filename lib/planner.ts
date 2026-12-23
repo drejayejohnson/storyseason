@@ -1,4 +1,4 @@
-import type { Answer, Beat, Episode, Offer, PlanDraft, Project, Role, Segment, Story, StyleId } from "./types";
+import type { Answer, Beat, Episode, Offer, PlanDraft, Project, Role, Segment, Story, StyleId, Word } from "./types";
 
 export const ROLES: Role[] = ["origin", "enemy", "proof", "objection", "invitation"];
 
@@ -63,8 +63,14 @@ export function emptyAnswer(role: Role): Answer {
   return { role, mode: "typed", transcript: "", segments: [], hasAudio: false };
 }
 
-export function emptyProject(): Project {
+export const newId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+
+export function emptyProject(name = "Season 1"): Project {
   return {
+    id: newId(),
+    name,
+    updatedAt: Date.now(),
+    look: { caption: "bold", music: "none", musicVolume: 0.5 },
     offer: { coachName: "", offerName: "", audience: "", price: "", benefits: "", keyword: "", style: "cinematic" },
     answers: Object.fromEntries(ROLES.map((r) => [r, emptyAnswer(r)])) as Record<Role, Answer>,
     stories: [],
@@ -103,14 +109,17 @@ function score(seg: Segment): number {
 }
 
 /** No-AI engine: picks a hook by simple rules and keeps the rest in the order it was told. */
-export function draftPlan(offer: Offer, answers: Record<Role, Answer>): PlanDraft {
+export function draftPlan(offer: Offer, answers: Record<Role, Answer>, only?: Role, avoid: string[] = []): PlanDraft {
   const kw = keywordOf(offer);
   const stories: Story[] = [];
   const episodes: PlanDraft["episodes"] = [];
-  ROLES.forEach((role, idx) => {
+  const answered = answeredRoles(answers);
+  answered.forEach((role, idx) => {
+    if (only && role !== only) return;
     const segs = answers[role].segments;
-    if (!segs.length) return;
-    const pool = segs.slice(0, Math.max(1, Math.ceil(segs.length * 0.6)));
+    const head = segs.slice(0, Math.max(1, Math.ceil(segs.length * 0.6)));
+    const fresh = head.filter((s) => !avoid.includes(s.id));
+    const pool = fresh.length ? fresh : segs.filter((s) => !avoid.includes(s.id)).length ? segs.filter((s) => !avoid.includes(s.id)) : head;
     const hook = pool.reduce((best, s) => (score(s) > score(best) ? s : best), pool[0]);
     const ids: string[] = [];
     let words = wordCount(hook.text);
@@ -121,7 +130,7 @@ export function draftPlan(offer: Offer, answers: Record<Role, Answer>): PlanDraf
       ids.push(s.id);
       words += n;
     }
-    const last = role === "invitation";
+    const last = idx === answered.length - 1;
     stories.push({ role, title: ROLE_META[role].label, summary: segs.slice(0, 2).map((s) => s.text).join(" "), quote: hook.text });
     episodes.push({
       role,
@@ -130,8 +139,8 @@ export function draftPlan(offer: Offer, answers: Record<Role, Answer>): PlanDraf
       segmentIds: ids,
       cliffhanger: last ? "" : NEXT_TEASE[role],
       postCaption: last
-        ? `${hook.text}\n\nPart ${idx + 1} of 5. Comment ${kw} and I'll send you the details${offer.offerName ? ` on ${offer.offerName}` : ""}.`
-        : `${hook.text}\n\nPart ${idx + 1} of 5. Follow so you don't miss part ${idx + 2}.`,
+        ? `${hook.text}\n\nPart ${idx + 1} of ${answered.length}. Comment ${kw} and I'll send you the details${offer.offerName ? ` on ${offer.offerName}` : ""}.`
+        : `${hook.text}\n\nPart ${idx + 1} of ${answered.length}. Follow so you don't miss part ${idx + 2}.`,
       scenePrompts: SCENE_IDEAS[role],
     });
   });
@@ -145,32 +154,84 @@ export function assemble(offer: Offer, answers: Record<Role, Answer>, plan: Plan
   const kw = keywordOf(offer);
   const style = STYLES[offer.style].prompt;
   const season: Episode[] = [];
-  const ordered = [...plan.episodes].sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role));
-  ordered.forEach((e, i) => {
+  const answered = answeredRoles(answers);
+  const ordered = [...plan.episodes].filter((e) => answered.includes(e.role)).sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role));
+  ordered.forEach((e) => {
     const seen = new Set<string>();
     const beats: Beat[] = [];
-    for (const id of [e.hookSegmentId, ...e.segmentIds]) {
-      const seg = byId.get(id);
-      if (!seg || seen.has(id)) continue;
-      seen.add(id);
-      beats.push({ kind: "voice", text: seg.text, segmentId: id });
+    let n = 0;
+    const id = () => `${e.role}-b${n++}-${newId().slice(0, 4)}`;
+    for (const sid of [e.hookSegmentId, ...e.segmentIds]) {
+      const seg = byId.get(sid);
+      if (!seg || seg.role !== e.role || seen.has(sid)) continue;
+      seen.add(sid);
+      beats.push({ id: id(), kind: "voice", text: seg.text, segmentId: sid });
     }
     if (!beats.length) return;
-    if (e.bridge?.trim()) beats.splice(1, 0, { kind: "bridge", text: e.bridge.trim() });
-    const last = i === ordered.length - 1;
-    if (last) beats.push({ kind: "cta", text: `Comment ${kw}` });
-    else if (e.cliffhanger.trim()) beats.push({ kind: "bridge", text: e.cliffhanger.trim() });
+    if (e.bridge?.trim()) beats.splice(1, 0, { id: id(), kind: "bridge", text: e.bridge.trim() });
+    const last = e.role === answered[answered.length - 1];
+    if (last) beats.push({ id: id(), kind: "cta", text: `Comment ${kw}` });
+    else if (e.cliffhanger.trim()) beats.push({ id: id(), kind: "bridge", text: e.cliffhanger.trim() });
     const prompts = (e.scenePrompts.length ? e.scenePrompts : SCENE_IDEAS[e.role]).slice(0, 3);
     season.push({
-      number: season.length + 1,
+      number: answered.indexOf(e.role) + 1,
       role: e.role,
       title: e.title,
       beats,
       postCaption: e.postCaption,
       scenes: prompts.map((p, j) => ({ id: `${e.role}-scene-${j}`, prompt: `${p}, ${style}, vertical 9:16, no text, no logos` })),
+      hooksTried: beats[0].segmentId ? [beats[0].segmentId] : [],
     });
   });
   return { stories: plan.stories, season };
+}
+
+/** Builds sentence-sized segments from timed words, so cuts land on word boundaries. */
+export function segmentsFromWords(role: Role, take: number, words: Word[]): Segment[] {
+  const out: Segment[] = [];
+  let cur: Word[] = [];
+  const flush = () => {
+    if (!cur.length) return;
+    const text = cur.map((w) => w.t).join(" ").replace(/\s+([,.!?;:])/g, "$1").trim();
+    out.push({ id: `${role}-${take}-${out.length}`, role, take, text: text.charAt(0).toUpperCase() + text.slice(1), start: cur[0].s, end: cur[cur.length - 1].e, words: cur });
+    cur = [];
+  };
+  words.forEach((w, i) => {
+    cur.push(w);
+    const next = words[i + 1];
+    const gap = next ? next.s - w.e : 0;
+    if (/[.!?]["'”’)]*$/.test(w.t) || gap > 0.9 || cur.length >= 32) flush();
+  });
+  flush();
+  return out;
+}
+
+const FEELING = /\b(felt|feel|feeling|afraid|scared|angry|ashamed|relieved|proud|embarrassed|terrified|happy|sad|cried|nervous|anxious|excited|lonely|exhausted)\b/i;
+
+/** No-AI follow-up questions: looks for what a good story answer is missing. */
+export function draftFollowUps(role: Role, text: string): string[] {
+  const n = wordCount(text);
+  if (!n) return [];
+  const out: string[] = [];
+  if (!FEELING.test(text)) out.push("What did you feel right then? Name the feeling.");
+  if (!/\d/.test(text)) out.push("When was this, and is there a number that shows what was at stake?");
+  if (!/["“”]|\b(said|told|asked)\b/i.test(text)) out.push("What exactly did someone say in that moment? Give me the words.");
+  if (n < 80) out.push(role === "invitation" ? "Describe one specific person you'd love to hear from this week." : "What happened next? Take me through the next few minutes.");
+  return n >= 140 ? out.slice(0, 1) : out.slice(0, 2);
+}
+
+/** Brings projects saved by earlier versions up to the current shape. */
+export function normalizeProject(raw: Partial<Project>): Project {
+  const base = emptyProject();
+  const p = { ...base, ...raw, look: { ...base.look, ...(raw.look ?? {}) }, offer: { ...base.offer, ...(raw.offer ?? {}) } } as Project;
+  p.answers = { ...base.answers, ...(raw.answers ?? {}) };
+  ROLES.forEach((r) => {
+    const a = p.answers[r];
+    if (a.hasAudio && !a.takes) a.takes = 1;
+    a.segments.forEach((s) => { if (s.start != null && s.take == null) s.take = 0; });
+  });
+  p.season = (p.season ?? null)?.map((e) => ({ ...e, beats: e.beats.map((b, i) => (b.id ? b : { ...b, id: `${e.role}-b${i}-${newId().slice(0, 4)}` })) })) ?? null;
+  return p;
 }
 
 export function answeredRoles(answers: Record<Role, Answer>): Role[] {

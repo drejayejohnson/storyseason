@@ -1,5 +1,6 @@
 import { generateText, Output } from "ai";
 import { z } from "zod";
+import { allow, capped, requireUser } from "@/lib/auth";
 import { hasAiKey, storyModel } from "@/lib/ai";
 import { ROLES, ROLE_META, STYLES, assemble, keywordOf } from "@/lib/planner";
 import type { Answer, Offer, Role } from "@/lib/types";
@@ -37,10 +38,14 @@ Rules:
 - Write in plain, natural language. No hype words, no emoji, no hashtags.`;
 
 export async function POST(req: Request) {
+  const user = await requireUser(req);
+  if (user instanceof Response) return user;
   if (!hasAiKey()) return Response.json({ error: "no_key" }, { status: 501 });
-  const { offer, answers } = (await req.json()) as { offer: Offer; answers: Record<Role, Answer> };
-  const answered = ROLES.filter((r) => answers[r]?.segments?.length);
+  const { offer, answers, only, avoid } = (await req.json()) as { offer: Offer; answers: Record<Role, Answer>; only?: Role; avoid?: string[] };
+  const all = ROLES.filter((r) => answers[r]?.segments?.length);
+  const answered = only ? all.filter((r) => r === only) : all;
   if (!answered.length) return Response.json({ error: "no_answers" }, { status: 400 });
+  if (!(await allow(user, "plan"))) return capped();
 
   const interview = answered
     .map((r) => {
@@ -58,7 +63,9 @@ Visual style for B-roll: ${STYLES[offer.style].label}
 
 ${interview}
 
-Plan one episode for each of these roles, in this order: ${answered.join(", ")}. Also return one story-bank entry per role: a title, a two-sentence summary, and the best verbatim quote.`;
+This is a ${all.length}-part series in this order: ${all.join(", ")}.
+Plan one episode for each of these roles, in this order: ${answered.join(", ")}.${only && avoid?.length ? `\nThe coach wants a different opening for this episode. Do not use any of these segments as the hook: ${avoid.join(", ")}. Pick the next strongest hook and rebuild the episode around it.` : ""}
+Also return one story-bank entry per role: a title, a two-sentence summary, and the best verbatim quote.`;
 
   try {
     const { output } = await generateText({

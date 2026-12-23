@@ -13,6 +13,11 @@ export default defineConfig({
     env: {
       ASSETS: bindings.assets(),
       OPENROUTER_API_KEY: bindings.secret(),
+      // Accounts, seasons, recordings and images.
+      STORE: bindings.kv(),
+      // Speech to text with word timings. It always runs on Cloudflare, so local runs
+      // without a Cloudflare login can leave it out with STORYSEASON_NO_AI=1.
+      ...(process.env.STORYSEASON_NO_AI ? {} : { AI: bindings.ai() }),
     },
   }),
 });

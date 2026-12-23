@@ -1,19 +1,32 @@
-import type { Answer, Beat, Episode, Offer, Role, Segment } from "./types";
+import type { Answer, Beat, CaptionStyle, Episode, Offer, Role, Segment } from "./types";
 import { STYLES, keywordOf, wordCount } from "./planner";
 
 export const W = 720;
 export const H = 1280;
 
+export interface TimedWord { t: string; at: number; end: number }
 export interface TimelineItem {
   beat: Beat;
   start: number;
   dur: number;
-  audio?: { role: Role; start: number; end: number };
+  /** Which decoded recording to play, and the part of it to use. */
+  audio?: { key: string; start: number; end: number };
+  /** Caption words with times relative to the start of this item. */
+  words: TimedWord[];
 }
 export interface Timeline {
   items: TimelineItem[];
   total: number;
   voiced: number;
+}
+
+export const takeKey = (role: Role, take = 0) => `${role}:${take}`;
+export const lineBufferKey = (beatId: string) => `line:${beatId}`;
+
+function evenWords(text: string, dur: number): TimedWord[] {
+  const ws = text.split(/\s+/).filter(Boolean);
+  const step = dur / Math.max(1, ws.length);
+  return ws.map((t, i) => ({ t, at: i * step, end: (i + 1) * step }));
 }
 
 export function buildTimeline(ep: Episode, answers: Record<Role, Answer>): Timeline {
@@ -25,13 +38,22 @@ export function buildTimeline(ep: Episode, answers: Record<Role, Answer>): Timel
     const found = beat.segmentId ? segs.get(beat.segmentId) : undefined;
     let dur = Math.max(1.6, wordCount(beat.text) / 2.7);
     let audio: TimelineItem["audio"];
+    let words: TimedWord[] | undefined;
     if (found && found.answer.hasAudio && found.seg.start != null && found.seg.end != null && found.seg.end > found.seg.start) {
-      audio = { role: found.seg.role, start: found.seg.start, end: found.seg.end };
-      dur = found.seg.end - found.seg.start + 0.12;
+      const seg = found.seg;
+      // A little air before the first word and after the last one keeps the cut from sounding clipped.
+      const from = Math.max(0, seg.start! - (seg.words ? 0.06 : 0));
+      const to = seg.end! + (seg.words ? 0.14 : 0);
+      audio = { key: takeKey(seg.role, seg.take ?? 0), start: from, end: to };
+      dur = to - from + 0.1;
+      if (seg.words?.length) words = seg.words.map((w) => ({ t: w.t, at: Math.max(0, w.s - from), end: w.e - from }));
       voiced++;
+    } else if (beat.lineAudio) {
+      audio = { key: lineBufferKey(beat.id), start: beat.lineAudio.from, end: beat.lineAudio.from + beat.lineAudio.dur };
+      dur = beat.lineAudio.dur + 0.25;
     }
-    if (beat.kind === "cta") dur = 3.5;
-    const item = { beat, start: t, dur, audio };
+    if (beat.kind === "cta" && !beat.lineAudio) dur = 3.5;
+    const item = { beat, start: t, dur, audio, words: words ?? evenWords(beat.text, dur) };
     t += dur;
     return item;
   });
@@ -50,13 +72,6 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, maxW: number): string
   }
   if (line) lines.push(line);
   return lines;
-}
-
-function chunks(text: string, size: number): string[] {
-  const words = text.split(/\s+/).filter(Boolean);
-  const out: string[] = [];
-  for (let i = 0; i < words.length; i += size) out.push(words.slice(i, i + size).join(" "));
-  return out.length ? out : [""];
 }
 
 function cover(ctx: CanvasRenderingContext2D, img: CanvasImageSource, iw: number, ih: number, zoom: number, panX: number) {
@@ -96,6 +111,7 @@ export function drawFrame(
   offer: Offer,
   seasonLength: number,
   images: SceneImage[],
+  style: CaptionStyle = "bold",
 ) {
   const n = Math.max(1, ep.scenes.length);
   const sceneLen = tl.total / n;
@@ -146,23 +162,7 @@ export function drawFrame(
       ctx.fill();
       ctx.fillStyle = "#1a1206";
       ctx.fillText(label, W / 2, H * 0.64 + 76);
-    } else {
-      const bridge = item.beat.kind === "bridge";
-      const parts = chunks(item.beat.text, bridge ? 9 : 6);
-      const idx = Math.min(parts.length - 1, Math.floor(((t - item.start) / item.dur) * parts.length));
-      ctx.font = bridge ? "italic 600 46px Georgia, serif" : "800 56px system-ui, sans-serif";
-      const lines = wrap(ctx, parts[Math.max(0, idx)], W - 120);
-      const lh = bridge ? 60 : 70;
-      const y0 = H * 0.7 - ((lines.length - 1) * lh) / 2;
-      lines.forEach((l, i) => {
-        ctx.lineWidth = 10;
-        ctx.strokeStyle = "rgba(0,0,0,0.75)";
-        ctx.lineJoin = "round";
-        ctx.strokeText(l, W / 2, y0 + i * lh);
-        ctx.fillStyle = bridge ? "#f5b84a" : "#fff";
-        ctx.fillText(l, W / 2, y0 + i * lh);
-      });
-    }
+    } else caption(ctx, item, t - item.start, style);
   }
 
   if (offer.coachName) {
@@ -173,13 +173,66 @@ export function drawFrame(
   }
 }
 
-export type Buffers = Partial<Record<Role, AudioBuffer>>;
+export type Buffers = Record<string, AudioBuffer>;
 
-export function scheduleAudio(ctx: AudioContext, dest: AudioNode, tl: Timeline, buffers: Buffers, t0: number): AudioBufferSourceNode[] {
-  const out: AudioBufferSourceNode[] = [];
+/** Draws the words on screen for one line, in the chosen caption style. */
+function caption(ctx: CanvasRenderingContext2D, item: TimelineItem, rel: number, style: CaptionStyle) {
+  const bridge = item.beat.kind === "bridge";
+  const size = bridge ? 9 : style === "minimal" ? 8 : 6;
+  let active = -1;
+  item.words.forEach((w, i) => { if (w.at <= rel) active = i; });
+  const group = Math.floor(Math.max(0, active) / size);
+  const words = item.words.slice(group * size, group * size + size);
+  const activeInGroup = active - group * size;
+
+  ctx.textAlign = "left";
+  ctx.font = bridge ? "italic 600 46px Georgia, serif" : style === "minimal" ? "500 40px system-ui, sans-serif" : style === "boxed" ? "700 50px system-ui, sans-serif" : "800 56px system-ui, sans-serif";
+  const lh = bridge ? 60 : style === "minimal" ? 52 : style === "boxed" ? 78 : 70;
+  const space = ctx.measureText(" ").width;
+  const maxW = W - 120;
+  const lines: { i: number; w: number; text: string }[][] = [[]];
+  let lineW = 0;
+  words.forEach((word, i) => {
+    const w = ctx.measureText(word.t).width;
+    if (lineW + w > maxW && lines[lines.length - 1].length) { lines.push([]); lineW = 0; }
+    lines[lines.length - 1].push({ i, w, text: word.t });
+    lineW += w + space;
+  });
+  const yMid = style === "minimal" && !bridge ? H * 0.8 : H * 0.7;
+  const y0 = yMid - ((lines.length - 1) * lh) / 2;
+  lines.forEach((line, li) => {
+    const total = line.reduce((a, x) => a + x.w, 0) + space * (line.length - 1);
+    let x = (W - total) / 2;
+    const y = y0 + li * lh;
+    if (style === "boxed" && !bridge) {
+      ctx.fillStyle = "rgba(0,0,0,0.78)";
+      ctx.beginPath();
+      ctx.roundRect(x - 22, y - 52, total + 44, 70, 14);
+      ctx.fill();
+    }
+    for (const word of line) {
+      if (style !== "boxed" || bridge) {
+        ctx.lineWidth = style === "minimal" && !bridge ? 6 : 10;
+        ctx.strokeStyle = "rgba(0,0,0,0.75)";
+        ctx.lineJoin = "round";
+        ctx.strokeText(word.text, x, y);
+      }
+      const spokenNow = style === "karaoke" && !bridge && word.i === activeInGroup;
+      ctx.fillStyle = bridge || spokenNow ? "#f5b84a" : "#fff";
+      ctx.fillText(word.text, x, y);
+      x += word.w + space;
+    }
+  });
+}
+
+export interface Music { buffer: AudioBuffer; volume: number }
+
+/** Schedules every voice clip and the music bed. Works for live playback and for offline rendering. */
+export function scheduleAudio(ctx: BaseAudioContext, dest: AudioNode, tl: Timeline, buffers: Buffers, t0: number, music?: Music | null): AudioScheduledSourceNode[] {
+  const out: AudioScheduledSourceNode[] = [];
   for (const it of tl.items) {
     if (!it.audio) continue;
-    const buf = buffers[it.audio.role];
+    const buf = buffers[it.audio.key];
     if (!buf) continue;
     const from = Math.max(0, Math.min(it.audio.start, buf.duration - 0.05));
     const len = Math.max(0.05, Math.min(it.audio.end, buf.duration) - from);
@@ -189,26 +242,89 @@ export function scheduleAudio(ctx: AudioContext, dest: AudioNode, tl: Timeline, 
     const at = t0 + it.start;
     gain.gain.setValueAtTime(0, at);
     gain.gain.linearRampToValueAtTime(1, at + 0.03);
-    gain.gain.setValueAtTime(1, at + Math.max(0.04, len - 0.04));
+    gain.gain.setValueAtTime(1, at + Math.max(0.04, len - 0.05));
     gain.gain.linearRampToValueAtTime(0, at + len);
     src.connect(gain).connect(dest);
     src.start(at, from, len);
     out.push(src);
   }
+  if (music && music.volume > 0) {
+    const src = ctx.createBufferSource();
+    src.buffer = music.buffer;
+    src.loop = true;
+    const gain = ctx.createGain();
+    const full = music.volume * 0.5;
+    const ducked = music.volume * 0.16;
+    gain.gain.setValueAtTime(0, t0);
+    gain.gain.linearRampToValueAtTime(full, t0 + 0.4);
+    // The music drops under every spoken line and comes back up between them.
+    let level = full;
+    for (const it of tl.items) {
+      const want = it.audio && buffers[it.audio.key] ? ducked : full;
+      if (want === level) continue;
+      const at = t0 + Math.max(0.45, it.start - 0.15);
+      gain.gain.setValueAtTime(level, at);
+      gain.gain.linearRampToValueAtTime(want, at + 0.3);
+      level = want;
+    }
+    gain.gain.setValueAtTime(level, t0 + tl.total - 0.9);
+    gain.gain.linearRampToValueAtTime(0, t0 + tl.total);
+    src.connect(gain).connect(dest);
+    src.start(t0);
+    src.stop(t0 + tl.total);
+    out.push(src);
+  }
   return out;
 }
 
-export async function exportVideo(
+export const canExportMp4 = () => typeof VideoEncoder !== "undefined";
+
+/** Renders the episode to an MP4 (H.264 video, AAC audio) frame by frame, faster than real time. */
+export async function exportMp4(canvas: HTMLCanvasElement, tl: Timeline, buffers: Buffers, music: Music | null, draw: (t: number) => void, onProgress: (p: number) => void): Promise<Blob> {
+  const { Output, Mp4OutputFormat, BufferTarget, CanvasSource, AudioBufferSource, canEncodeAudio } = await import("mediabunny");
+  if (!(await canEncodeAudio("aac"))) {
+    const { registerAacEncoder } = await import("@mediabunny/aac-encoder");
+    registerAacEncoder();
+  }
+  const rate = 48000;
+  const off = new OfflineAudioContext(2, Math.ceil(tl.total * rate), rate);
+  scheduleAudio(off, off.destination, tl, buffers, 0, music);
+  const mix = await off.startRendering();
+
+  const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
+  const video = new CanvasSource(canvas, { codec: "avc", bitrate: 5_000_000, keyFrameInterval: 2 });
+  const audio = new AudioBufferSource({ codec: "aac", bitrate: 128_000 });
+  output.addVideoTrack(video, { frameRate: 30 });
+  output.addAudioTrack(audio);
+  await output.start();
+  const frames = Math.ceil(tl.total * 30);
+  for (let i = 0; i < frames; i++) {
+    draw(Math.min(i / 30, tl.total));
+    await video.add(i / 30, 1 / 30);
+    if (i % 15 === 0) {
+      onProgress((i / frames) * 0.95);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+  await audio.add(mix);
+  await output.finalize();
+  onProgress(1);
+  return new Blob([output.target.buffer!], { type: "video/mp4" });
+}
+
+/** Fallback for browsers without a video encoder: records the preview in real time. */
+export async function exportRecorded(
   canvas: HTMLCanvasElement,
   tl: Timeline,
   buffers: Buffers,
+  music: Music | null,
   draw: (t: number) => void,
   onProgress: (p: number) => void,
 ): Promise<Blob> {
   const actx = new AudioContext();
   const dest = actx.createMediaStreamDestination();
   const stream = new MediaStream([...canvas.captureStream(30).getVideoTracks(), ...dest.stream.getAudioTracks()]);
-  const mime = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"].find((m) => MediaRecorder.isTypeSupported(m)) ?? "";
+  const mime = ["video/mp4", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"].find((m) => MediaRecorder.isTypeSupported(m)) ?? "";
   const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 4_000_000 } : undefined);
   const parts: Blob[] = [];
   rec.ondataavailable = (e) => e.data.size && parts.push(e.data);
@@ -220,7 +336,7 @@ export async function exportVideo(
   osc.connect(mute).connect(dest);
   osc.start();
   const t0 = actx.currentTime + 0.1;
-  const sources = scheduleAudio(actx, dest, tl, buffers, t0);
+  const sources = scheduleAudio(actx, dest, tl, buffers, t0, music);
   draw(0);
   rec.start(250);
   await new Promise<void>((resolve) => {
@@ -238,5 +354,5 @@ export async function exportVideo(
   sources.forEach((s) => s.disconnect());
   osc.stop();
   await actx.close();
-  return new Blob(parts, { type: "video/webm" });
+  return new Blob(parts, { type: mime.startsWith("video/mp4") ? "video/mp4" : "video/webm" });
 }

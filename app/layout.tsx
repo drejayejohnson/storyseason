@@ -9,7 +9,7 @@ export const metadata: Metadata = {
   description: "Talk for 20 minutes. Get a five-part story series in your own voice.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${geistSans.variable} h-full antialiased`}>
       <body className="min-h-full">{children}</body>
