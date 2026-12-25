@@ -12,18 +12,26 @@ export async function POST(req: Request) {
   if (!prompt?.trim()) return json({ error: "no_prompt" }, 400);
   if (!(await allow(user, "image"))) return capped();
   try {
-    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    const res = await fetch("https://openrouter.ai/api/v1/images", {
       method: "POST",
       headers: { authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`, "content-type": "application/json" },
       body: JSON.stringify({
         model: imageModelId(),
-        modalities: ["image", "text"],
-        image_config: { aspect_ratio: "9:16" },
-        messages: [{ role: "user", content: `Create one vertical 9:16 image with no text, captions, watermarks or logos: ${prompt.slice(0, 1500)}` }],
+        prompt: `One vertical image with no text, captions, watermarks or logos: ${prompt.slice(0, 1500)}`,
+        aspect_ratio: "9:16",
       }),
     });
-    const body = (await res.json().catch(() => ({}))) as { error?: { message?: string }; choices?: { message?: { images?: { image_url?: { url?: string } }[] } }[] };
-    const dataUrl = body.choices?.[0]?.message?.images?.[0]?.image_url?.url;
+    const body = (await res.json().catch(() => ({}))) as { error?: { message?: string }; data?: { b64_json?: string; url?: string; media_type?: string }[] };
+    const image = body.data?.[0];
+    let dataUrl = image?.b64_json ? `data:${image.media_type || "image/png"};base64,${image.b64_json}` : "";
+    if (!dataUrl && image?.url) {
+      // Some providers answer with a download link instead of the image itself.
+      const file = await fetch(image.url);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      dataUrl = `data:${file.headers.get("content-type") || "image/png"};base64,${btoa(bin)}`;
+    }
     if (!res.ok || !dataUrl) return json({ error: "image_failed", message: body.error?.message || `The image model returned no image (status ${res.status}).` }, 502);
     return json({ dataUrl });
   } catch (err) {
